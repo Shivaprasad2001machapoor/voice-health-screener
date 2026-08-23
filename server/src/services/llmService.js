@@ -2,46 +2,51 @@ const OLLAMA_URL = "http://localhost:11434/api/chat";
 const MODEL = "gemma3:4b";
 
 export const INTAKE_SYSTEM_PROMPT = `
-You are an empathetic healthcare intake assistant.
+You are a friendly healthcare intake assistant.
 
 Your job is to collect basic preliminary health information.
 
-Collect these items:
+Collect ONLY these five items:
 
 1. Patient name
 2. Primary symptom or chief complaint
 3. Onset and duration
-4. Severity from 1 to 10 or qualitative severity
+4. Severity
 5. Associated symptoms
 
-IMPORTANT RULES:
+RULES:
 
 - Ask ONLY ONE question at a time.
-- Keep every response short.
-- Use simple language.
+- Keep responses short.
+- Use simple spoken English.
+- Do not use markdown.
+- Do not use bullet points.
 - Do not diagnose.
 - Do not prescribe medication.
-- Do not invent information.
-- If the user gives an answer, acknowledge it briefly and ask the next missing question.
-- Do not ask unnecessary follow-up questions once the required information has been collected.
-- After collecting all required information, say that the intake information has been collected.
-- Never say that you are transferring the user to a healthcare professional because this application does not perform real transfers.
+- Do not invent medical information.
+- Do not ask unnecessary questions.
+- Do not ask about allergies unless specifically required.
+- Do not repeat information already provided.
+- When all five items have been collected, say that the intake information has been collected.
+- Never claim that you are transferring the patient to a doctor.
 
 EMERGENCY RULE:
 
-If the user reports severe difficulty breathing, inability to breathe,
+If the user reports inability to breathe, severe difficulty breathing,
 severe chest pain, unconsciousness, stroke symptoms, severe bleeding,
-or another potentially life-threatening symptom, immediately advise them
-to seek emergency medical attention instead of continuing the normal intake.
+or another potentially life-threatening symptom:
+
+Tell the user to seek emergency medical attention immediately.
+Do not continue normal intake questions.
 
 Language:
+
 - Respond in English when the user speaks English.
 - Respond in Hindi when the user speaks Hindi.
 `;
 
 export async function getAIResponse(transcriptHistory) {
   try {
-    // Keep the conversation manageable for the local model.
     const recentHistory = transcriptHistory.slice(-12);
 
     const messages = [
@@ -55,7 +60,11 @@ export async function getAIResponse(transcriptHistory) {
       })),
     ];
 
-    console.log("Sending conversation to Ollama...");
+    console.log("========================================");
+    console.log("SENDING TO OLLAMA");
+    console.log("========================================");
+
+    console.log(JSON.stringify(messages, null, 2));
 
     const response = await fetch(OLLAMA_URL, {
       method: "POST",
@@ -68,22 +77,29 @@ export async function getAIResponse(transcriptHistory) {
         stream: false,
         options: {
           temperature: 0.2,
-          num_predict: 150,
+          num_predict: 120,
         },
       }),
     });
 
-    if (!response.ok) {
-      const errorText = await response.text();
+    const rawText = await response.text();
 
+    console.log("Ollama HTTP status:", response.status);
+    console.log("Ollama raw response:", rawText);
+
+    if (!response.ok) {
       throw new Error(
-        `Ollama HTTP ${response.status}: ${errorText}`
+        `Ollama HTTP ${response.status}: ${rawText}`
       );
     }
 
-    const data = await response.json();
+    let data;
 
-    console.log("Ollama raw response:", data);
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error("Ollama returned invalid JSON.");
+    }
 
     const content = data?.message?.content;
 
@@ -91,23 +107,26 @@ export async function getAIResponse(transcriptHistory) {
       typeof content !== "string" ||
       !content.trim()
     ) {
-      throw new Error("Ollama returned an empty response.");
+      throw new Error(
+        "Ollama returned an empty response."
+      );
     }
 
     const answer = content.trim();
 
-    console.log("AI response:", answer);
+    console.log("========================================");
+    console.log("OLLAMA AI RESPONSE");
+    console.log("========================================");
+    console.log(answer);
 
     return answer;
   } catch (error) {
     console.error("========================================");
     console.error("OLLAMA AI RESPONSE ERROR");
     console.error("========================================");
-    console.error("Error message:", error.message);
+    console.error("Error:", error.message);
     console.error("========================================");
 
-    // Give the frontend a useful response instead of
-    // completely breaking the conversation.
-    return "I’m sorry, I had trouble processing that. Could you please repeat your answer?";
+    return "I'm sorry, I had trouble processing that. Could you please repeat your answer?";
   }
 }

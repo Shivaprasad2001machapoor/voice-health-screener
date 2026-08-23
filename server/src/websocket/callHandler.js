@@ -1,4 +1,5 @@
 import { WebSocketServer } from "ws";
+
 import { getAIResponse } from "../services/llmService.js";
 import { generateHealthReport } from "../services/reportService.js";
 
@@ -14,7 +15,12 @@ export function setupCallWebSocket(server) {
     const session = {
       transcriptHistory: [],
       isProcessing: false,
+      callStarted: false,
     };
+
+    // --------------------------------------------------
+    // CONNECTION STATUS
+    // --------------------------------------------------
 
     ws.send(
       JSON.stringify({
@@ -23,15 +29,27 @@ export function setupCallWebSocket(server) {
       })
     );
 
+    // --------------------------------------------------
+    // RECEIVE WEBSOCKET MESSAGES
+    // --------------------------------------------------
+
     ws.on("message", async (message) => {
       try {
-        const payload = JSON.parse(message.toString());
+        const payload = JSON.parse(
+          message.toString()
+        );
 
-        console.log("WebSocket message received:", payload);
+        console.log(
+          "WebSocket message received:",
+          payload
+        );
 
         switch (payload.event) {
           case "START_CALL":
-            await handleStartCall(ws, session);
+            await handleStartCall(
+              ws,
+              session
+            );
             break;
 
           case "USER_TRANSCRIPT":
@@ -43,216 +61,434 @@ export function setupCallWebSocket(server) {
             break;
 
           case "END_CALL":
-            await handleEndCall(ws, session);
+            await handleEndCall(
+              ws,
+              session
+            );
             break;
 
           default:
-            ws.send(
-              JSON.stringify({
-                event: "ERROR",
-                message: `Unknown event: ${payload.event}`,
-              })
+            console.warn(
+              "Unknown WebSocket event:",
+              payload.event
+            );
+
+            sendError(
+              ws,
+              `Unknown event: ${payload.event}`
             );
         }
       } catch (error) {
-        console.error("========================================");
-        console.error("WebSocket processing error");
-        console.error("========================================");
-        console.error("Error message:", error.message);
-        console.error("Error status:", error.status);
-        console.error("Error code:", error.code);
-        console.error("Error type:", error.type);
-        console.error("Full error:", error);
-        console.error("========================================");
+        console.error(
+          "WebSocket message error:",
+          error
+        );
 
-        if (ws.readyState === ws.OPEN) {
-          ws.send(
-            JSON.stringify({
-              event: "ERROR",
-              message: error.message || "Failed to process request.",
-            })
-          );
-        }
+        sendError(
+          ws,
+          "Failed to process request."
+        );
       }
     });
 
-    ws.on("error", (error) => {
-      console.error("WebSocket connection error:", error);
-    });
+    // --------------------------------------------------
+    // CONNECTION CLOSED
+    // --------------------------------------------------
 
     ws.on("close", () => {
-      console.log("WebSocket client disconnected");
+      console.log(
+        "WebSocket client disconnected"
+      );
+
+      session.isProcessing = false;
+    });
+
+    // --------------------------------------------------
+    // WEBSOCKET ERROR
+    // --------------------------------------------------
+
+    ws.on("error", (error) => {
+      console.error(
+        "WebSocket connection error:",
+        error
+      );
     });
   });
 
-  console.log("WebSocket server initialized");
+  console.log(
+    "WebSocket server initialized"
+  );
 }
 
-async function handleStartCall(ws, session) {
-  session.transcriptHistory = [];
-  session.isProcessing = false;
+// ======================================================
+// START CALL
+// ======================================================
 
-  const welcomeMessage =
-    "Hello. I will help collect some basic health information. What is your name?";
+async function handleStartCall(
+  ws,
+  session
+) {
+  try {
+    session.transcriptHistory = [];
+    session.isProcessing = false;
+    session.callStarted = true;
 
-  session.transcriptHistory.push({
-    role: "assistant",
-    content: welcomeMessage,
-  });
+    const welcomeMessage =
+      "Hello. I will help collect some basic health information. What is your name?";
 
-  ws.send(
-    JSON.stringify({
+    session.transcriptHistory.push({
+      role: "assistant",
+      content: welcomeMessage,
+    });
+
+    sendMessage(ws, {
       event: "AGENT_TEXT",
       text: welcomeMessage,
-    })
-  );
+    });
 
-  ws.send(
-    JSON.stringify({
+    sendMessage(ws, {
       event: "STATUS",
       data: "IDLE",
-    })
-  );
+    });
+
+    console.log(
+      "Call started"
+    );
+  } catch (error) {
+    console.error(
+      "Start call error:",
+      error
+    );
+
+    sendError(
+      ws,
+      "Unable to start the call."
+    );
+  }
 }
 
-async function handleUserTranscript(ws, session, text) {
-  if (!text || !text.trim()) {
+// ======================================================
+// USER TRANSCRIPT
+// ======================================================
+
+async function handleUserTranscript(
+  ws,
+  session,
+  text
+) {
+  if (
+    !text ||
+    typeof text !== "string" ||
+    !text.trim()
+  ) {
+    console.log(
+      "Ignoring empty transcript."
+    );
+
+    return;
+  }
+
+  if (!session.callStarted) {
+    sendError(
+      ws,
+      "Please start the call first."
+    );
+
     return;
   }
 
   if (session.isProcessing) {
-    console.log("Request ignored: AI is already processing.");
+    console.log(
+      "AI request already processing. Ignoring duplicate transcript."
+    );
+
     return;
   }
 
   session.isProcessing = true;
 
+  const userText =
+    text.trim();
+
   try {
-    console.log("User transcript:", text.trim());
+    console.log(
+      "========================================"
+    );
+
+    console.log(
+      "USER TRANSCRIPT:",
+      userText
+    );
+
+    console.log(
+      "========================================"
+    );
+
+    // ----------------------------------------------
+    // Add user message to conversation
+    // ----------------------------------------------
 
     session.transcriptHistory.push({
       role: "user",
-      content: text.trim(),
+      content: userText,
     });
 
-    ws.send(
-      JSON.stringify({
+    // ----------------------------------------------
+    // Tell frontend AI is thinking
+    // ----------------------------------------------
+
+    sendMessage(ws, {
+      event: "STATUS",
+      data: "THINKING",
+    });
+
+    // ----------------------------------------------
+    // Send conversation to AI
+    // ----------------------------------------------
+
+    console.log(
+      "Sending conversation to OpenRouter..."
+    );
+
+    const agentReply =
+      await getAIResponse(
+        session.transcriptHistory
+      );
+
+    // ----------------------------------------------
+    // Check AI error
+    // ----------------------------------------------
+
+    if (
+      !agentReply ||
+      agentReply === "AI_ERROR"
+    ) {
+      console.error(
+        "AI failed to generate a response."
+      );
+
+      sendError(
+        ws,
+        "AI service could not process the request. Check the server console."
+      );
+
+      sendMessage(ws, {
         event: "STATUS",
-        data: "THINKING",
-      })
-    );
+        data: "IDLE",
+      });
 
-    console.log("Sending conversation to Ollama...");
+      return;
+    }
 
-    const agentReply = await getAIResponse(
-      session.transcriptHistory
-    );
-
-    console.log("AI response:", agentReply);
+    // ----------------------------------------------
+    // Save AI response
+    // ----------------------------------------------
 
     session.transcriptHistory.push({
       role: "assistant",
       content: agentReply,
     });
 
-    ws.send(
-      JSON.stringify({
-        event: "AGENT_TEXT",
-        text: agentReply,
-      })
+    console.log(
+      "AI response:",
+      agentReply
     );
 
-    ws.send(
-      JSON.stringify({
-        event: "STATUS",
-        data: "IDLE",
-      })
-    );
+    // ----------------------------------------------
+    // Send AI response to frontend
+    // ----------------------------------------------
+
+    sendMessage(ws, {
+      event: "AGENT_TEXT",
+      text: agentReply,
+    });
+
+    // ----------------------------------------------
+    // AI finished
+    // ----------------------------------------------
+
+    sendMessage(ws, {
+      event: "STATUS",
+      data: "IDLE",
+    });
   } catch (error) {
-    console.error("========================================");
-    console.error("AI RESPONSE ERROR");
-    console.error("========================================");
-    console.error("Error message:", error.message);
-    console.error("Error status:", error.status);
-    console.error("Error code:", error.code);
-    console.error("Error type:", error.type);
-    console.error("Full error:", error);
-    console.error("========================================");
+    console.error(
+      "========================================"
+    );
 
-    if (ws.readyState === ws.OPEN) {
-      ws.send(
-        JSON.stringify({
-          event: "ERROR",
-          message:
-            error.message ||
-            "Unable to generate an AI response.",
-        })
-      );
+    console.error(
+      "AI RESPONSE ERROR"
+    );
 
-      ws.send(
-        JSON.stringify({
-          event: "STATUS",
-          data: "IDLE",
-        })
-      );
-    }
+    console.error(
+      "========================================"
+    );
+
+    console.error(
+      "Error message:",
+      error.message
+    );
+
+    console.error(
+      "Full error:",
+      error
+    );
+
+    console.error(
+      "========================================"
+    );
+
+    sendError(
+      ws,
+      "AI service could not process the request."
+    );
+
+    sendMessage(ws, {
+      event: "STATUS",
+      data: "IDLE",
+    });
   } finally {
     session.isProcessing = false;
   }
 }
 
-async function handleEndCall(ws, session) {
+// ======================================================
+// END CALL
+// ======================================================
+
+async function handleEndCall(
+  ws,
+  session
+) {
+  if (!session.callStarted) {
+    sendError(
+      ws,
+      "No active call."
+    );
+
+    return;
+  }
+
+  if (session.isProcessing) {
+    sendError(
+      ws,
+      "Please wait for the current response to finish."
+    );
+
+    return;
+  }
+
+  session.isProcessing = true;
+
   try {
-    ws.send(
-      JSON.stringify({
-        event: "STATUS",
-        data: "GENERATING_REPORT",
-      })
+    console.log(
+      "========================================"
     );
 
-    const report = await generateHealthReport(
-      session.transcriptHistory
+    console.log(
+      "ENDING CALL"
     );
 
-    ws.send(
-      JSON.stringify({
-        event: "FINAL_REPORT",
-        report,
-      })
+    console.log(
+      "========================================"
     );
 
-    ws.send(
-      JSON.stringify({
-        event: "CALL_ENDED",
-      })
-    );
-  } catch (error) {
-    console.error("========================================");
-    console.error("REPORT GENERATION ERROR");
-    console.error("========================================");
-    console.error("Error message:", error.message);
-    console.error("Error status:", error.status);
-    console.error("Error code:", error.code);
-    console.error("Error type:", error.type);
-    console.error("Full error:", error);
-    console.error("========================================");
+    sendMessage(ws, {
+      event: "STATUS",
+      data: "GENERATING_REPORT",
+    });
 
-    if (ws.readyState === ws.OPEN) {
-      ws.send(
-        JSON.stringify({
-          event: "ERROR",
-          message:
-            error.message ||
-            "Unable to generate health report.",
-        })
+    // ----------------------------------------------
+    // Generate health report
+    // ----------------------------------------------
+
+    const report =
+      await generateHealthReport(
+        session.transcriptHistory
       );
 
+    console.log(
+      "Health report generated:",
+      report
+    );
+
+    // ----------------------------------------------
+    // Send report to frontend
+    // ----------------------------------------------
+
+    sendMessage(ws, {
+      event: "FINAL_REPORT",
+      report,
+    });
+
+    // ----------------------------------------------
+    // End call
+    // ----------------------------------------------
+
+    sendMessage(ws, {
+      event: "CALL_ENDED",
+    });
+
+    sendMessage(ws, {
+      event: "STATUS",
+      data: "IDLE",
+    });
+
+    session.callStarted = false;
+  } catch (error) {
+    console.error(
+      "Health report generation error:",
+      error
+    );
+
+    sendError(
+      ws,
+      "Unable to generate the health report."
+    );
+
+    sendMessage(ws, {
+      event: "STATUS",
+      data: "IDLE",
+    });
+  } finally {
+    session.isProcessing = false;
+  }
+}
+
+// ======================================================
+// SEND MESSAGE HELPER
+// ======================================================
+
+function sendMessage(
+  ws,
+  data
+) {
+  try {
+    if (
+      ws.readyState === 1
+    ) {
       ws.send(
-        JSON.stringify({
-          event: "STATUS",
-          data: "IDLE",
-        })
+        JSON.stringify(data)
       );
     }
+  } catch (error) {
+    console.error(
+      "Failed to send WebSocket message:",
+      error
+    );
   }
+}
+
+// ======================================================
+// ERROR HELPER
+// ======================================================
+
+function sendError(
+  ws,
+  message
+) {
+  sendMessage(ws, {
+    event: "ERROR",
+    message,
+  });
 }
