@@ -15,6 +15,13 @@ app.use(
 
 app.use(express.json());
 
+app.get("/", (req, res) => {
+  res.json({
+    status: "OK",
+    message: "Voice Health Screener backend is running",
+  });
+});
+
 app.get("/api/health", (req, res) => {
   res.json({
     status: "OK",
@@ -26,13 +33,13 @@ const server = http.createServer(app);
 
 setupCallWebSocket(server);
 
-server.listen(PORT, () => {
+server.listen(PORT, "0.0.0.0", () => {
   console.log(`
 ========================================
 Voice Health Screener Backend
 ========================================
-HTTP:      http://localhost:${PORT}
-WebSocket: ws://localhost:${PORT}/ws
+HTTP:      ${PORT}
+WebSocket: /ws
 ========================================
   `);
 });
